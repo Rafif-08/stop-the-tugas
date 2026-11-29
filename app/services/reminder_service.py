@@ -1,6 +1,6 @@
 """Reminder scheduling and persistence boundaries for agenda reminders."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from typing import Literal, Protocol
@@ -33,6 +33,19 @@ class ReminderRepository(Protocol):
 
     def claim_due_reminders(self, *, now: datetime, limit: int) -> Sequence[Reminder]:
         """Claim reminders transactionally using claimed_at and SKIP LOCKED."""
+
+
+class ReminderOperations(Protocol):
+    """Persistence and dispatch boundary used by reminder routes."""
+
+    def save_subscription(self, endpoint: str, p256dh: str, auth: str) -> None:
+        """Persist a browser push subscription."""
+
+    def remove_subscription(self, endpoint: str) -> None:
+        """Remove a browser push subscription."""
+
+    def dispatch_due_reminders(self) -> Mapping[str, object]:
+        """Dispatch due reminders and return a JSON-compatible summary."""
 
 
 def build_reminders(
@@ -103,3 +116,22 @@ def claim_due_reminders(
         raise ValueError("Claim limit must be at least 1.")
     current_time = to_wib(now) if now is not None else now_wib()
     return repository.claim_due_reminders(now=current_time, limit=limit)
+
+
+def save_subscription(
+    operations: ReminderOperations, endpoint: str, p256dh: str, auth: str
+) -> None:
+    """Persist a validated browser push subscription."""
+    operations.save_subscription(endpoint, p256dh, auth)
+
+
+def remove_subscription(operations: ReminderOperations, endpoint: str) -> None:
+    """Remove a browser push subscription."""
+    operations.remove_subscription(endpoint)
+
+
+def dispatch_due_reminders(
+    operations: ReminderOperations,
+) -> Mapping[str, object]:
+    """Dispatch due reminders through the configured operations boundary."""
+    return operations.dispatch_due_reminders()

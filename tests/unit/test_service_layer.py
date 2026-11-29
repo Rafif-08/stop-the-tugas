@@ -7,17 +7,27 @@ from app.services.calendar_service import (
     AgendaValidationError,
     agendas_for_day,
     empty_date_message,
+    get_agendas_by_date,
+    get_marked_dates,
     group_agendas_by_day,
     validate_agenda,
+)
+from app.services.calendar_service import (
+    create_agenda as create_calendar_agenda,
+)
+from app.services.calendar_service import (
+    delete_agenda as delete_calendar_agenda,
 )
 from app.services.materials_service import (
     MAX_PDF_SIZE_BYTES,
     Material,
+    MaterialFile,
     MaterialNotFoundError,
     MaterialValidationError,
     create_material,
     delete_material,
     get_material,
+    get_material_file,
     list_materials,
     validate_pdf,
 )
@@ -26,6 +36,9 @@ from app.services.reminder_service import (
     build_reminders,
     cancel_agenda_reminders,
     claim_due_reminders,
+    dispatch_due_reminders,
+    remove_subscription,
+    save_subscription,
     sync_agenda_reminders,
 )
 from app.services.time_service import (
@@ -100,6 +113,69 @@ def test_agenda_validation_rejects_bad_range_and_missing_class_location() -> Non
                 start_at=datetime(2026, 5, 2, 10, tzinfo=WIB),
                 end_at=datetime(2026, 5, 1, 10, tzinfo=WIB),
             )
+        )
+
+
+class FakeCalendarRepository:
+    def __init__(self) -> None:
+        self.agendas: list[Agenda] = []
+        self.deleted: list[str] = []
+
+    def list_agendas(self) -> list[Agenda]:
+        return list(self.agendas)
+
+    def create_agenda(self, agenda: Agenda) -> Agenda:
+        created = Agenda(
+            id="agenda-1",
+            title=agenda.title,
+            kind=agenda.kind,
+            start_at=agenda.start_at,
+            end_at=agenda.end_at,
+            description=agenda.description,
+            class_loc=agenda.class_loc,
+        )
+        self.agendas.append(created)
+        return created
+
+    def delete_agenda(self, agenda_id: str) -> bool:
+        self.deleted.append(agenda_id)
+        self.agendas = [agenda for agenda in self.agendas if agenda.id != agenda_id]
+        return True
+
+
+def test_calendar_service_route_contract_groups_serializes_and_schedules() -> None:
+    repository = FakeCalendarRepository()
+    reminder_repository = FakeReminderRepository()
+    created = create_calendar_agenda(
+        repository,
+        reminder_repository,
+        {
+            "title": "Project",
+            "type": "TUGAS",
+            "start_at": "2030-05-20T10:00:00",
+        },
+    )
+
+    assert created["id"] == "agenda-1"
+    assert created["start_at"] == "2030-05-20T10:00:00+07:00"
+    assert get_marked_dates(repository, 2030, 5) == ["2030-05-20"]
+    assert get_agendas_by_date(repository, date(2030, 5, 20)) == [created]
+    assert reminder_repository.replaced is not None
+    assert reminder_repository.replaced[0] == "agenda-1"
+
+    assert delete_calendar_agenda(repository, reminder_repository, "agenda-1")
+    assert repository.deleted == ["agenda-1"]
+    assert reminder_repository.cancelled == "agenda-1"
+
+
+def test_calendar_service_rejects_invalid_creation_and_missing_class_location() -> None:
+    repository = FakeCalendarRepository()
+    reminder_repository = FakeReminderRepository()
+    with pytest.raises(AgendaValidationError):
+        create_calendar_agenda(
+            repository,
+            reminder_repository,
+            {"title": "Class", "type": "KULIAH", "start_at": "2030-05-20T10:00:00"},
         )
 
 
@@ -233,11 +309,18 @@ class FakeMaterialsRepository:
         }
         return self.material
 
-    def list_materials(self) -> list[Material]:
+    def list_materials(self, course_label: str | None = None) -> list[Material]:
+        if course_label and self.material.course_label != course_label:
+            return []
         return [self.material]
 
     def get_material(self, material_id: str) -> Material | None:
         return self.material if material_id == self.material.id else None
+
+    def get_material_file(self, material_id: str) -> MaterialFile | None:
+        if material_id != self.material.id:
+            return None
+        return MaterialFile(self.material.file_name, b"%PDF-example")
 
     def delete_material(self, material_id: str) -> bool:
         return material_id == self.material.id
@@ -259,10 +342,16 @@ def test_material_crd_validates_and_has_no_update_operation() -> None:
     assert repository.created_args["course_label"] == "Math"
     assert repository.created_args["size_bytes"] == 12
     assert list_materials(repository) == [material]
+    assert list_materials(repository, "Math") == [material]
+    assert get_material_file(repository, "m1") == MaterialFile(
+        "notes.pdf", b"%PDF-example"
+    )
     assert get_material(repository, "m1") == material
     delete_material(repository, "m1")
     with pytest.raises(MaterialNotFoundError):
         get_material(repository, "missing")
+    with pytest.raises(MaterialNotFoundError):
+        get_material_file(repository, "missing")
     with pytest.raises(MaterialNotFoundError):
         delete_material(repository, "missing")
     with pytest.raises(MaterialValidationError):
@@ -275,3 +364,28 @@ def test_material_crd_validates_and_has_no_update_operation() -> None:
             content_type="application/pdf",
             content=b"%PDF-example",
         )
+
+
+class FakeReminderOperations:
+    def __init__(self) -> None:
+        self.subscriptions: list[tuple[str, str, str]] = []
+        self.removed: list[str] = []
+
+    def save_subscription(self, endpoint: str, p256dh: str, auth: str) -> None:
+        self.subscriptions.append((endpoint, p256dh, auth))
+
+    def remove_subscription(self, endpoint: str) -> None:
+        self.removed.append(endpoint)
+
+    def dispatch_due_reminders(self) -> dict[str, object]:
+        return {"sent": 1}
+
+
+def test_reminder_operations_match_route_contract() -> None:
+    operations = FakeReminderOperations()
+    save_subscription(operations, "endpoint", "p256dh", "auth")
+    remove_subscription(operations, "endpoint")
+
+    assert dispatch_due_reminders(operations) == {"sent": 1}
+    assert operations.subscriptions == [("endpoint", "p256dh", "auth")]
+    assert operations.removed == ["endpoint"]

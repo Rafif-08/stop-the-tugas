@@ -1,10 +1,16 @@
 """Validation and calendar grouping for TUGAS and KULIAH agendas."""
 
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, Protocol, cast
 
-from app.services.time_service import to_wib
+from app.services.time_service import format_datetime, parse_datetime, to_wib
+
+if TYPE_CHECKING:
+    from app.services.reminder_service import ReminderRepository
 
 AgendaKind = Literal["TUGAS", "KULIAH"]
 
@@ -24,6 +30,19 @@ class Agenda:
     end_at: datetime | None = None
     description: str | None = None
     class_loc: str | None = None
+
+
+class CalendarRepository(Protocol):
+    """Persistence boundary used by calendar routes."""
+
+    def list_agendas(self) -> Sequence[Agenda]:
+        """Return agenda records used by calendar views."""
+
+    def create_agenda(self, agenda: Agenda) -> Agenda:
+        """Persist a validated agenda and return it with its assigned ID."""
+
+    def delete_agenda(self, agenda_id: str) -> bool:
+        """Delete an agenda and cascade its pending reminders."""
 
 
 def validate_agenda(agenda: Agenda) -> Agenda:
@@ -90,3 +109,93 @@ def normalize_agenda_kind(value: str) -> AgendaKind:
     if normalized not in ("TUGAS", "KULIAH"):
         raise AgendaValidationError("Agenda kind must be TUGAS or KULIAH.")
     return cast(AgendaKind, normalized)
+
+
+def get_marked_dates(
+    repository: CalendarRepository, year: int, month: int
+) -> list[str]:
+    """Return ISO dates containing agendas for a calendar month."""
+    agendas = list(repository.list_agendas())
+    return sorted(day.isoformat() for day in monthly_agenda_days(agendas, year, month))
+
+
+def _agenda_to_dict(agenda: Agenda) -> dict[str, str | None]:
+    return {
+        "id": agenda.id,
+        "title": agenda.title,
+        "type": agenda.kind,
+        "start_at": format_datetime(agenda.start_at),
+        "end_at": format_datetime(agenda.end_at) if agenda.end_at else None,
+        "description": agenda.description,
+        "class_loc": agenda.class_loc,
+    }
+
+
+def get_agendas_by_date(
+    repository: CalendarRepository, selected_date: date
+) -> list[dict[str, str | None]]:
+    """Return serialized agendas starting on a selected WIB date."""
+    agendas = agendas_for_day(list(repository.list_agendas()), selected_date)
+    return [_agenda_to_dict(agenda) for agenda in agendas]
+
+
+def create_agenda(
+    repository: CalendarRepository,
+    reminder_repository: ReminderRepository,
+    data: Mapping[str, object],
+) -> dict[str, str | None]:
+    """Validate, persist, and schedule an agenda received from a route."""
+    title = data.get("title")
+    kind = data.get("type")
+    start_at = data.get("start_at")
+    end_at = data.get("end_at")
+    description = data.get("description")
+    class_loc = data.get("class_loc")
+    if not isinstance(title, str) or not title.strip():
+        raise AgendaValidationError("Agenda title is required.")
+    if not isinstance(kind, str):
+        raise AgendaValidationError("Agenda kind must be TUGAS or KULIAH.")
+    if not isinstance(start_at, (str, datetime)):
+        raise AgendaValidationError("Agenda start time is required.")
+    if end_at is not None and not isinstance(end_at, (str, datetime)):
+        raise AgendaValidationError("Agenda end time must be a valid datetime.")
+    if description is not None and not isinstance(description, str):
+        raise AgendaValidationError("Agenda description must be text.")
+    if class_loc is not None and not isinstance(class_loc, str):
+        raise AgendaValidationError("Class location must be text.")
+
+    agenda = validate_agenda(
+        Agenda(
+            id="pending",
+            title=title.strip(),
+            kind=normalize_agenda_kind(kind),
+            start_at=parse_datetime(start_at),
+            end_at=parse_datetime(end_at) if end_at is not None else None,
+            description=description,
+            class_loc=class_loc,
+        )
+    )
+    created_agenda = repository.create_agenda(agenda)
+    from app.services.reminder_service import sync_agenda_reminders
+
+    sync_agenda_reminders(
+        reminder_repository,
+        created_agenda.id,
+        created_agenda.kind,
+        created_agenda.start_at,
+    )
+    return _agenda_to_dict(created_agenda)
+
+
+def delete_agenda(
+    repository: CalendarRepository,
+    reminder_repository: ReminderRepository,
+    agenda_id: str,
+) -> bool:
+    """Delete an agenda and cancel its pending reminders."""
+    deleted = repository.delete_agenda(agenda_id)
+    if deleted:
+        from app.services.reminder_service import cancel_agenda_reminders
+
+        cancel_agenda_reminders(reminder_repository, agenda_id)
+    return deleted

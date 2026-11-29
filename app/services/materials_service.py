@@ -31,6 +31,14 @@ class Material:
     storage_key: str
 
 
+@dataclass(frozen=True, slots=True)
+class MaterialFile:
+    """PDF content returned by persistent storage for preview or download."""
+
+    file_name: str
+    content: bytes
+
+
 class MaterialsRepository(Protocol):
     """Persistence boundary for metadata and persistent file storage."""
 
@@ -47,11 +55,14 @@ class MaterialsRepository(Protocol):
     ) -> Material:
         """Persist a material and its PDF using durable storage."""
 
-    def list_materials(self) -> Sequence[Material]:
-        """Return material metadata."""
+    def list_materials(self, course_label: str | None = None) -> Sequence[Material]:
+        """Return material metadata, optionally filtered by course."""
 
     def get_material(self, material_id: str) -> Material | None:
         """Return material metadata, or None when it does not exist."""
+
+    def get_material_file(self, material_id: str) -> MaterialFile | None:
+        """Return the stored PDF, or None when it does not exist."""
 
     def delete_material(self, material_id: str) -> bool:
         """Delete a material and its stored PDF; return whether it existed."""
@@ -106,9 +117,11 @@ def create_material(
     )
 
 
-def list_materials(repository: MaterialsRepository) -> Sequence[Material]:
-    """Return all materials."""
-    return repository.list_materials()
+def list_materials(
+    repository: MaterialsRepository, course_label: str | None = None
+) -> Sequence[Material]:
+    """Return material metadata, optionally filtered by course."""
+    return repository.list_materials(course_label)
 
 
 def get_material(repository: MaterialsRepository, material_id: str) -> Material:
@@ -117,6 +130,16 @@ def get_material(repository: MaterialsRepository, material_id: str) -> Material:
     if material is None:
         raise MaterialNotFoundError(f"Material {material_id!r} was not found.")
     return material
+
+
+def get_material_file(
+    repository: MaterialsRepository, material_id: str
+) -> MaterialFile:
+    """Return a stored PDF or raise when it is missing."""
+    material_file = repository.get_material_file(material_id)
+    if material_file is None:
+        raise MaterialNotFoundError(f"Material {material_id!r} was not found.")
+    return material_file
 
 
 def delete_material(repository: MaterialsRepository, material_id: str) -> None:
