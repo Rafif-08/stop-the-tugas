@@ -1,52 +1,92 @@
 # Stop The Tugas REST API
 
-Dokumen ini menjadi kontrak frontend sementara untuk entrypoint Flask di
-`api/index.py`. Repository belum berisi `database/physical/schema.sql` dan
-`seed.sql`; nama field payload pada dokumen ini diturunkan dari README dan harus
-dicocokkan dengan kedua file tersebut saat tersedia.
+Dokumen ini mendefinisikan kontrak API target untuk frontend. Struktur data,
+nama kolom, dan contoh seed diselaraskan dengan `schema.sql` dan `seed.sql` pada
+[constellation-a2/stop-the-tugas#20](https://github.com/constellation-a2/stop-the-tugas/pull/20).
 
+Contoh kalender di bawah menggunakan seed demo untuk Desember 2026. Nilai
+`*_id` dihasilkan database dan dapat berbeda jika schema/seed dijalankan pada
+database yang tidak kosong.
+
+## Kontrak database yang digunakan
+
+API mempertahankan nama field database untuk memudahkan penelusuran dari
+request/response ke kolom PostgreSQL.
+
+| Tabel | Kolom utama | Ketentuan |
+| --- | --- | --- |
+| `course` | `course_id`, `course_code`, `course_name` | `course_id` integer identity; `course_code` unik |
+| `agenda` | `agenda_id`, `title`, `agenda_typ`, `description`, `start_dttm`, `end_dttm`, `deadline_dttm`, `class_loc`, `created_at`, `course_id`, `creator` | `course_id` nullable; `creator` wajib; waktu memakai `TIMESTAMPTZ` |
+| `reminder` | `reminder_id`, `reminder_typ`, `scheduled_at`, `created_at`, `agenda_id`, `claimed_at` | Penghapusan agenda menghapus reminder melalui `ON DELETE CASCADE` |
+| `push_subscription` | `subscription_id`, `endpoint`, `p256dh`, `auth`, `created_at` | Tidak terhubung ke akun pengguna |
+| `material` | `material_id`, `title`, `file_nm`, `file_pth`, `file_sz`, `mime_type`, `uploaded_at`, `course_id`, `creator` | `course_id` wajib; PDF saja, maksimal 10 MiB |
+
+`file_pth` menyimpan lokasi durable object storage dan response memakai nama
+kolom yang sama. Implementasi tidak boleh menyertakan kredensial dalam nilai
+tersebut; file tetap dapat diakses melalui endpoint file. Tidak ada tabel
+pengguna, login, atau foreign key pengguna pada MVP.
 
 ## Konvensi
 
-- Base path: `/api/v1`.
-- Request dan response menggunakan JSON, kecuali upload Materi yang memakai
-  `multipart/form-data`.
-- Response sukses menggunakan envelope `{"data": ...}`. Error menggunakan
+- Base path kontrak: `/api/v1`.
+- Request dan response memakai JSON, kecuali upload materi (`multipart/form-data`)
+  dan response file PDF.
+- Response JSON sukses menggunakan envelope `{"data": ...}`. Error menggunakan
   `{"error": {"code": "...", "message": "..."}}`.
-- Semua waktu agenda harus berupa ISO-8601 dengan offset zona waktu. Kalender
-  menggunakan `Asia/Jakarta` (WIB); timestamp disimpan sebagai `TIMESTAMPTZ`
-  oleh service/database adapter.
-- Tipe `string`, `integer`, `boolean`, `object`, `array`, `null`, dan `binary`
-  di bawah mengacu pada tipe JSON atau multipart. `string | null` berarti field
-  boleh berisi string atau `null`; field opsional boleh tidak dikirim.
-- Tidak ada login atau user account dalam MVP.
-- Field tambahan pada response (misalnya `id`, `download_url`) mengikuti
-  implementasi adapter database/storage setelah schema disediakan.
+- ID database bertipe integer. Timestamp dikirim sebagai ISO-8601 dengan offset
+  WIB, misalnya `2026-12-10T07:15:00+07:00`.
+- Data `course_code` dan `course_name` pada agenda/materi merupakan hasil join
+  ke `course`; relasi yang disimpan pada tabel adalah `course_id`.
+- Key `data`, `error`, `timezone`, dan nilai ringkasan operasi adalah envelope
+  atau metadata API, bukan kolom database. Key record di dalamnya memakai nama
+  kolom schema, kecuali nilai joined course yang tetap memakai nama kolom tabel
+  `course`.
+- Endpoint yang memerlukan adapter database, Web Push, atau object storage
+  mengembalikan `503 service_unavailable` bila adapter belum dikonfigurasi.
 
-### Integrasi backend
+## 1. Mata kuliah
 
-`create_app(services=...)` menerima adapter yang mengimplementasikan operasi
-database, Web Push, dan persistent object storage. Saat adapter belum dipasang,
-endpoint yang membutuhkan data mengembalikan `503 service_unavailable`;
-entrypoint ini tidak menggunakan penyimpanan in-memory atau disk lokal.
-Implementasi adapter menunggu schema/seed agar tidak menebak struktur database.
+### Daftar mata kuliah
 
-## 1. Reminder
+`GET /api/v1/courses`
 
-Jadwal pengingat yang harus dijalankan oleh service:
+Mengembalikan daftar mata kuliah untuk dropdown bersama kalender dan materi.
 
-- `TUGAS`: H-7, H-3, dan H-1; interval yang sudah lewat tidak dijadwalkan.
-- `KULIAH`: H-1 pukul 19:00 WIB dan H-30 menit sebelum kelas.
-- Dispatch harus mencegah pengiriman ganda menggunakan `claimed_at` dan
-  `FOR UPDATE SKIP LOCKED` di PostgreSQL.
-- Perubahan/penghapusan agenda harus memperbarui atau membatalkan pengingat
-  terkait di service.
+Response `200` (contoh dari `seed.sql`, pada database kosong):
+
+```json
+{
+  "data": [
+    {"course_id": 1, "course_code": "SVRI261101", "course_name": "Matematika Diskrit"},
+    {"course_id": 2, "course_code": "SVRI261102", "course_name": "Pemrograman Komputer"},
+    {"course_id": 3, "course_code": "SVRI261103", "course_name": "Komunikasi Data"},
+    {"course_id": 4, "course_code": "SVRI261104", "course_name": "Teknik Telekomunikasi"},
+    {"course_id": 5, "course_code": "SVRI261105", "course_name": "Basis Data"},
+    {"course_id": 6, "course_code": "SVRI261106", "course_name": "Praktikum Pemrograman Komputer"},
+    {"course_id": 7, "course_code": "SVRI261107", "course_name": "Praktikum Teknik Komputer"},
+    {"course_id": 8, "course_code": "SVRI261108", "course_name": "Praktikum Pendukung Infrastruktur Digital"},
+    {"course_id": 9, "course_code": "SVRI261109", "course_name": "Literasi Kesehatan"},
+    {"course_id": 10, "course_code": "SVRI261110", "course_name": "Humaniora Digital"}
+  ]
+}
+```
+
+Nilai `course_id` di atas mengasumsikan database kosong saat seed dijalankan.
+Frontend sebaiknya memakai ID dari response, bukan mengasumsikan urutan ID.
+
+## 2. Reminder dan Web Push
+
+Jadwal reminder:
+
+- `TUGAS`: `H-7`, `H-3`, dan `H-1`; interval yang sudah lewat dilewati.
+- `KULIAH`: `H-1 19:00` WIB dan `H-30M` sebelum `start_dttm`.
+- Seed PR #20 membuat reminder `H-30M` untuk agenda kuliah yang memiliki
+  `start_dttm`; dispatch normal tetap harus mengikuti seluruh aturan di atas.
+- Claim cron memakai `claimed_at` dan `FOR UPDATE SKIP LOCKED`.
 
 ### Mendapatkan VAPID public key
 
 `GET /api/v1/reminders/vapid-public-key`
-
-Request: tidak ada.
 
 Response `200`:
 
@@ -58,14 +98,10 @@ Response `200`:
 }
 ```
 
-| Key | Tipe | Keterangan |
-| --- | --- | --- |
-| `data` | object | Envelope response |
-| `data.public_key` | string | VAPID public key |
+Public key bukan kolom tabel. Private key tidak pernah dikirim ke client.
+Jika VAPID belum dikonfigurasi, response `503 service_unavailable`.
 
-Jika `VAPID_PUBLIC_KEY` belum dikonfigurasi, response `503 service_unavailable`.
-
-### Menyimpan/memperbarui Web Push subscription
+### Menyimpan Web Push subscription
 
 `PUT /api/v1/reminders/subscriptions`
 
@@ -74,36 +110,34 @@ Request:
 ```json
 {
   "endpoint": "https://push.example/subscription",
-  "expirationTime": null,
-  "keys": {
-    "p256dh": "CLIENT_PUBLIC_KEY",
-    "auth": "CLIENT_AUTH_SECRET"
-  }
+  "p256dh": "CLIENT_PUBLIC_KEY",
+  "auth": "CLIENT_AUTH_SECRET"
 }
 ```
 
-| Key | Tipe | Wajib | Keterangan |
+| Field request | Kolom database | Tipe | Wajib |
 | --- | --- | --- | --- |
-| `endpoint` | string | Ya | URL push service |
-| `expirationTime` | integer \| null | Tidak | Unix timestamp dalam milidetik, atau `null` |
-| `keys` | object | Ya | Kunci Web Push |
-| `keys.p256dh` | string | Ya | Public key client |
-| `keys.auth` | string | Ya | Auth secret client |
+| `endpoint` | `push_subscription.endpoint` | string | Ya |
+| `p256dh` | `push_subscription.p256dh` | string | Ya |
+| `auth` | `push_subscription.auth` | string | Ya |
 
-Response `200`:
+`expirationTime` tidak disimpan karena tidak ada kolom tersebut pada
+`push_subscription`.
+
+Response `201`:
 
 ```json
 {
   "data": {
-    "endpoint": "https://push.example/subscription"
+    "subscription_id": 1,
+    "endpoint": "https://push.example/subscription",
+    "created_at": "2026-11-29T14:00:00+07:00"
   }
 }
 ```
 
-| Key | Tipe | Keterangan |
-| --- | --- | --- |
-| `data` | object | Envelope response |
-| `data.endpoint` | string | URL subscription yang tersimpan |
+Seed demo tidak membuat subscription; data endpoint dan key berasal dari
+browser saat pengguna mengaktifkan notifikasi.
 
 ### Menghapus Web Push subscription
 
@@ -117,109 +151,137 @@ Request:
 }
 ```
 
-| Key | Tipe | Wajib | Keterangan |
-| --- | --- | --- | --- |
-| `endpoint` | string | Ya | URL subscription yang akan dihapus |
-
-Response `200`: `{"data": {"deleted": true}}`.
-
-| Key | Tipe |
-| --- | --- |
-| `data` | object |
-| `data.deleted` | boolean |
-
-### Menjalankan dispatch pengingat (cron)
-
-`POST /api/v1/reminders/dispatch`
-
-Header: `Authorization: Bearer <CRON_SECRET>`.
-Tipe header: string.
-
-Request: tidak ada.
-
-Response `200` (bentuk data dispatch ditentukan adapter):
-
-```json
-{
-  "data": {
-    "sent": 12,
-    "failed": 0
-  }
-}
-```
-
-| Key | Tipe | Keterangan |
-| --- | --- | --- |
-| `data` | object | Ringkasan dispatch dari adapter |
-| `data.sent` | integer | Jumlah pengingat terkirim |
-| `data.failed` | integer | Jumlah pengiriman gagal |
-
-## 2. Calendar
-
-Agenda menggunakan `agenda_type` bernilai `TUGAS` atau `KULIAH`, `title`, dan
-`course_label`. Waktu harus mencakup timezone offset, misalnya `+07:00`.
-`TUGAS` memerlukan `due_at`; `KULIAH` memerlukan `starts_at` dan `class_loc`,
-dengan `ends_at` opsional. `description` opsional.
-
-Tipe objek agenda pada response:
-
-| Key | Tipe | Wajib | Keterangan |
-| --- | --- | --- | --- |
-| `id` | string | Ya | ID agenda |
-| `agenda_type` | string (`TUGAS` \| `KULIAH`) | Ya | Jenis agenda |
-| `title` | string | Ya | Judul |
-| `course_label` | string | Ya | Label mata kuliah |
-| `due_at` | string (ISO-8601) | Untuk `TUGAS` | Tenggat dengan offset zona waktu |
-| `starts_at` | string (ISO-8601) | Untuk `KULIAH` | Waktu mulai dengan offset zona waktu |
-| `ends_at` | string (ISO-8601) \| null | Tidak | Waktu selesai kelas |
-| `class_loc` | string | Untuk `KULIAH` | Lokasi kelas |
-| `description` | string \| null | Tidak | Catatan agenda |
-
-### Ringkasan agenda bulanan
-
-`GET /api/v1/calendar/month?year=2026&month=11`
-
-Request: query `year` dan `month` dikirim sebagai string pada URL, lalu diparse
-menjadi integer (`year`: 1-9999, `month`: 1-12).
-
-Response `200`; tanggal tanpa agenda tetap ditampilkan frontend sebagai tanggal
-kosong, dan service dapat mengembalikan daftar kosong:
-
-```json
-{
-  "data": [],
-  "timezone": "Asia/Jakarta"
-}
-```
-
-| Key | Tipe | Keterangan |
-| --- | --- | --- |
-| `data` | array of Agenda | Daftar agenda untuk bulan tersebut; dapat kosong |
-| `timezone` | string | Selalu `Asia/Jakarta` |
-
-### Agenda harian
-
-`GET /api/v1/calendar/day?date=2026-11-30`
-
-Request: query `date` bertipe string dengan format `YYYY-MM-DD`.
-
 Response `200`:
 
 ```json
 {
-  "data": [],
+  "data": {
+    "deleted": true
+  }
+}
+```
+
+### Menjalankan dispatch pengingat
+
+`POST /api/v1/reminders/dispatch`
+
+Header: `Authorization: Bearer <CRON_SECRET>`.
+
+Response `200` (contoh ringkasan):
+
+```json
+{
+  "data": {
+    "claimed": 12,
+    "sent": 11,
+    "failed": 1
+  }
+}
+```
+
+`claimed`, `sent`, dan `failed` adalah jumlah hasil proses, bukan kolom tabel.
+Kegagalan satu delivery tidak boleh menghentikan pemrosesan reminder lain.
+
+## 3. Kalender dan agenda
+
+Tabel `agenda` memakai `agenda_typ` bernilai `TUGAS` atau `KULIAH`.
+`course_id` opsional sesuai schema. `creator` wajib.
+
+- `TUGAS` memakai `deadline_dttm`; `start_dttm`, `end_dttm`, dan `class_loc`
+  dapat bernilai `null`.
+- `KULIAH` memakai `start_dttm`, opsional `end_dttm`, dan `class_loc`.
+- `end_dttm` tidak boleh lebih awal daripada `start_dttm`.
+- Response agenda boleh menambahkan `course_code` dan `course_name` dari join;
+  nilai yang disimpan di `agenda` tetap `course_id`.
+
+### Penanda tanggal bulanan
+
+`GET /api/v1/calendar/month?year=2026&month=12`
+
+Query `year` dan `month` dikirim sebagai integer; `year` harus 1-9999 dan
+`month` 1-12.
+
+Response `200` dari agenda berwaktu pada seed:
+
+```json
+{
+  "data": [
+    "2026-12-07",
+    "2026-12-08",
+    "2026-12-09",
+    "2026-12-10"
+  ],
   "timezone": "Asia/Jakarta"
 }
 ```
 
-| Key | Tipe | Keterangan |
-| --- | --- | --- |
-| `data` | array of Agenda | Daftar agenda hari tersebut; dapat kosong |
-| `timezone` | string | Selalu `Asia/Jakarta` |
+Dua row seed `KULIAH` tanpa waktu mulai tidak menandai tanggal pada kalender.
 
-Daftar kosong berarti tidak ada tugas atau jadwal kuliah pada tanggal tersebut.
+### Agenda harian
 
-### Membuat agenda tugas
+`GET /api/v1/calendar/day?date=2026-12-10`
+
+Response `200` (contoh: tiga jadwal dari seed):
+
+```json
+{
+  "data": [
+    {
+      "agenda_id": 2,
+      "agenda_typ": "KULIAH",
+      "title": "Kuliah Pemrograman Komputer",
+      "description": null,
+      "start_dttm": "2026-12-10T07:15:00+07:00",
+      "end_dttm": "2026-12-10T08:55:00+07:00",
+      "deadline_dttm": null,
+      "class_loc": "HU 209",
+      "created_at": "2026-11-29T14:00:00+07:00",
+      "course_id": 2,
+      "course_code": "SVRI261102",
+      "course_name": "Pemrograman Komputer",
+      "creator": "Seed"
+    },
+    {
+      "agenda_id": 5,
+      "agenda_typ": "KULIAH",
+      "title": "Kuliah Basis Data",
+      "description": null,
+      "start_dttm": "2026-12-10T09:15:00+07:00",
+      "end_dttm": "2026-12-10T10:55:00+07:00",
+      "deadline_dttm": null,
+      "class_loc": "HU 208",
+      "created_at": "2026-11-29T14:00:00+07:00",
+      "course_id": 5,
+      "course_code": "SVRI261105",
+      "course_name": "Basis Data",
+      "creator": "Seed"
+    },
+    {
+      "agenda_id": 3,
+      "agenda_typ": "KULIAH",
+      "title": "Kuliah Komunikasi Data",
+      "description": null,
+      "start_dttm": "2026-12-10T12:15:00+07:00",
+      "end_dttm": "2026-12-10T13:55:00+07:00",
+      "deadline_dttm": null,
+      "class_loc": "CU 204",
+      "created_at": "2026-11-29T14:00:00+07:00",
+      "course_id": 3,
+      "course_code": "SVRI261103",
+      "course_name": "Komunikasi Data",
+      "creator": "Seed"
+    }
+  ],
+  "timezone": "Asia/Jakarta"
+}
+```
+
+Angka `agenda_id` dan waktu `created_at` hanya ilustrasi; kolom ID memakai
+identity dan `created_at` memakai `DEFAULT now()`. Jika tidak ada agenda untuk
+tanggal tersebut, `data` berupa array kosong dan response tetap menyertakan
+`timezone`.
+
+### Membuat tugas
 
 `POST /api/v1/agendas`
 
@@ -227,38 +289,40 @@ Request:
 
 ```json
 {
-  "agenda_type": "TUGAS",
-  "title": "Essay",
-  "course_label": "BIO101",
-  "due_at": "2026-11-30T23:59:00+07:00",
-  "description": "Bab 4-5"
+  "agenda_typ": "TUGAS",
+  "title": "Laporan praktikum",
+  "description": "Kumpulkan melalui LMS",
+  "deadline_dttm": "2026-12-15T23:59:00+07:00",
+  "course_id": 5,
+  "creator": "Ari"
 }
 ```
-
-| Key | Tipe | Wajib | Keterangan |
-| --- | --- | --- | --- |
-| `agenda_type` | string (`TUGAS`) | Ya | Jenis agenda |
-| `title` | string | Ya | Judul tugas |
-| `course_label` | string | Ya | Label mata kuliah |
-| `due_at` | string (ISO-8601) | Ya | Tenggat dengan offset zona waktu |
-| `description` | string | Tidak | Catatan tugas |
 
 Response `201`:
 
 ```json
 {
   "data": {
-    "id": "AGENDA_ID",
-    "agenda_type": "TUGAS",
-    "title": "Essay",
-    "course_label": "BIO101",
-    "due_at": "2026-11-30T23:59:00+07:00",
-    "description": "Bab 4-5"
+    "agenda_id": 11,
+    "agenda_typ": "TUGAS",
+    "title": "Laporan praktikum",
+    "description": "Kumpulkan melalui LMS",
+    "start_dttm": null,
+    "end_dttm": null,
+    "deadline_dttm": "2026-12-15T23:59:00+07:00",
+    "class_loc": null,
+    "created_at": "2026-11-29T14:00:00+07:00",
+    "course_id": 5,
+    "course_code": "SVRI261105",
+    "course_name": "Basis Data",
+    "creator": "Ari"
   }
 }
 ```
 
-`data` bertipe Agenda.
+`course_id` boleh dihilangkan atau `null`. Response menggunakan `null` untuk
+kolom agenda yang tidak berlaku. `agenda_id: 11` mengasumsikan seed dijalankan
+sekali pada database kosong.
 
 ### Membuat jadwal kuliah
 
@@ -268,82 +332,104 @@ Request:
 
 ```json
 {
-  "agenda_type": "KULIAH",
-  "title": "Biology",
-  "course_label": "BIO101",
-  "starts_at": "2026-11-30T09:00:00+07:00",
-  "ends_at": "2026-11-30T10:30:00+07:00",
-  "class_loc": "Room 2"
+  "agenda_typ": "KULIAH",
+  "title": "Kuliah Basis Data",
+  "description": null,
+  "start_dttm": "2026-12-11T09:15:00+07:00",
+  "end_dttm": "2026-12-11T10:55:00+07:00",
+  "class_loc": "HU 208",
+  "course_id": 5,
+  "creator": "Ari"
 }
 ```
 
-| Key | Tipe | Wajib | Keterangan |
-| --- | --- | --- | --- |
-| `agenda_type` | string (`KULIAH`) | Ya | Jenis agenda |
-| `title` | string | Ya | Nama mata kuliah/jadwal |
-| `course_label` | string | Ya | Label mata kuliah |
-| `starts_at` | string (ISO-8601) | Ya | Waktu mulai dengan offset zona waktu |
-| `ends_at` | string (ISO-8601) | Tidak | Waktu selesai dengan offset zona waktu |
-| `class_loc` | string | Ya | Lokasi kelas |
-| `description` | string | Tidak | Catatan jadwal |
+Response `201`: bentuk `data` mengikuti record agenda, termasuk
+`agenda_id` dan `created_at` yang dibuat database. Service menyinkronkan
+reminder untuk agenda baru.
 
-Response `201`: bentuk `data` mengikuti record agenda yang dibuat.
-`data` bertipe Agenda.
+Contoh response `201`:
+
+```json
+{
+  "data": {
+    "agenda_id": 12,
+    "agenda_typ": "KULIAH",
+    "title": "Kuliah Basis Data",
+    "description": null,
+    "start_dttm": "2026-12-11T09:15:00+07:00",
+    "end_dttm": "2026-12-11T10:55:00+07:00",
+    "deadline_dttm": null,
+    "class_loc": "HU 208",
+    "created_at": "2026-11-29T14:00:00+07:00",
+    "course_id": 5,
+    "course_code": "SVRI261105",
+    "course_name": "Basis Data",
+    "creator": "Ari"
+  }
+}
+```
 
 ### Menghapus agenda
 
 `DELETE /api/v1/agendas/{agenda_id}`
 
-Request: tidak ada. Frontend harus meminta konfirmasi sebelum memanggil endpoint.
-Path parameter `agenda_id`: string.
-
-Response `200`: `{"data": {"deleted": true}}`. Service harus membatalkan
-pengingat yang masih pending untuk agenda tersebut.
-
-| Key | Tipe |
-| --- | --- |
-| `data` | object |
-| `data.deleted` | boolean |
-
-## 3. Materi CRD
-
-Materi hanya menyediakan Create, Read, dan Delete; tidak ada endpoint Update.
-File hanya PDF, wajib ber-ekstensi `.pdf`, `Content-Type: application/pdf`,
-memiliki header `%PDF-`, dan berukuran maksimal 10 MiB (`10485760` byte).
-Adapter storage wajib memakai persistent object storage pada deployment
-serverless, bukan folder lokal.
-
-### Daftar materi
-
-`GET /api/v1/materials?course_label=BIO101`
-
-Query `course_label` opsional.
-Tipe query `course_label`: string.
+Path parameter `agenda_id`: integer. Frontend meminta konfirmasi sebelum
+menghapus.
 
 Response `200`:
 
 ```json
 {
+  "data": {
+    "deleted": true
+  }
+}
+```
+
+Penghapusan agenda menghapus row reminder terkait melalui foreign key
+`reminder.agenda_id ON DELETE CASCADE`.
+
+## 4. Materi (CRD)
+
+Materi hanya menyediakan Create, Read, dan Delete; tidak ada endpoint Update.
+Kolom `material.course_id` wajib. File harus berekstensi `.pdf`, memiliki MIME
+`application/pdf`, diawali signature `%PDF-`, dan berukuran 1-10485760 byte.
+Object storage harus persisten pada deployment serverless.
+
+Metadata response menggunakan nama kolom tabel, termasuk `file_pth`. Nilainya
+berupa lokasi durable object storage dan tidak boleh memuat kredensial.
+
+### Daftar materi
+
+`GET /api/v1/materials?course_id=5`
+
+Query `course_id` opsional dan bertipe integer.
+
+Response `200` (contoh hasil upload; seed PR #20 tidak menambahkan materi):
+
+```json
+{
   "data": [
     {
-      "id": "MATERIAL_ID",
-      "course_label": "BIO101",
-      "title": "Lecture 1",
-      "creator": "Ari",
-      "download_url": "https://storage.example/material.pdf"
+      "material_id": 1,
+      "title": "Catatan Basis Data",
+      "file_nm": "catatan-basis-data.pdf",
+      "file_sz": 245760,
+      "mime_type": "application/pdf",
+      "uploaded_at": "2026-11-29T14:00:00+07:00",
+      "file_pth": "https://storage.example/materials/catatan-basis-data.pdf",
+      "course_id": 5,
+      "course_code": "SVRI261105",
+      "course_name": "Basis Data",
+      "creator": "Ari"
     }
   ]
 }
 ```
 
-| Key | Tipe | Keterangan |
-| --- | --- | --- |
-| `data` | array of Material | Daftar materi; dapat kosong |
-| `data[].id` | string | ID materi |
-| `data[].course_label` | string | Label mata kuliah |
-| `data[].title` | string | Judul materi |
-| `data[].creator` | string | Nama pembuat |
-| `data[].download_url` | string | URL akses/unduh dari object storage |
+`material_id`, `uploaded_at`, dan URL object storage pada `file_pth` di contoh
+bersifat ilustratif.
+Response daftar dapat berupa `{"data": []}`.
 
 ### Upload materi
 
@@ -351,86 +437,108 @@ Response `200`:
 
 Request `multipart/form-data`:
 
-| Field | Tipe | Wajib | Keterangan |
+| Field | Tipe | Wajib | Kolom / keterangan |
 | --- | --- | --- | --- |
-| `course_label` | string (text) | Ya | Label mata kuliah |
-| `title` | string (text) | Ya | Judul materi |
-| `creator` | string (text) | Ya | Nama pembuat, dapat diisi dari `localStorage` frontend |
-| `file` | binary (file) | Ya | PDF `application/pdf`, maksimal 10 MiB |
+| `course_id` | integer (text) | Ya | `material.course_id`, harus merujuk ke `course.course_id` |
+| `title` | string (text) | Ya | `material.title` |
+| `creator` | string (text) | Ya | `material.creator`, metadata input/localStorage |
+| `file` | binary | Ya | `file_nm`, `file_sz`, `mime_type`, dan `file_pth` storage |
 
 Response `201`:
 
 ```json
 {
   "data": {
-    "id": "MATERIAL_ID",
-    "course_label": "BIO101",
-    "title": "Lecture 1",
-    "creator": "Ari",
-    "download_url": "https://storage.example/material.pdf"
+    "material_id": 1,
+    "title": "Catatan Basis Data",
+    "file_nm": "catatan-basis-data.pdf",
+    "file_pth": "https://storage.example/materials/catatan-basis-data.pdf",
+    "file_sz": 245760,
+    "mime_type": "application/pdf",
+    "uploaded_at": "2026-11-29T14:00:00+07:00",
+    "course_id": 5,
+    "course_code": "SVRI261105",
+    "course_name": "Basis Data",
+    "creator": "Ari"
   }
 }
 ```
 
-| Key | Tipe | Keterangan |
-| --- | --- | --- |
-| `data` | Material | Record materi yang tersimpan |
-| `data.id` | string | ID materi |
-| `data.course_label` | string | Label mata kuliah |
-| `data.title` | string | Judul materi |
-| `data.creator` | string | Nama pembuat |
-| `data.download_url` | string | URL akses/unduh dari object storage |
+### Membaca metadata atau file
 
-### Membaca metadata materi
+- `GET /api/v1/materials/{material_id}` mengembalikan metadata Material.
+- `GET /api/v1/materials/{material_id}/file` mengembalikan PDF untuk preview.
+- `GET /api/v1/materials/{material_id}/file?download=1` mengunduh PDF.
 
-`GET /api/v1/materials/{material_id}`
+Path parameter `material_id`: integer.
 
-Request: tidak ada.
-Path parameter `material_id`: string.
+Contoh response `200` untuk `GET /api/v1/materials/1`:
 
-Response `200`: `data` berisi metadata materi dan URL akses file.
-`data` bertipe Material dengan field yang sama seperti response daftar materi.
+```json
+{
+  "data": {
+    "material_id": 1,
+    "title": "Catatan Basis Data",
+    "file_nm": "catatan-basis-data.pdf",
+    "file_pth": "https://storage.example/materials/catatan-basis-data.pdf",
+    "file_sz": 245760,
+    "mime_type": "application/pdf",
+    "uploaded_at": "2026-11-29T14:00:00+07:00",
+    "course_id": 5,
+    "course_code": "SVRI261105",
+    "course_name": "Basis Data",
+    "creator": "Ari"
+  }
+}
+```
+
+Contoh response file untuk kedua endpoint `/file`:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/pdf
+Content-Disposition: inline; filename="catatan-basis-data.pdf"
+
+%PDF-... (bytes file PDF)
+```
+
+Dengan `?download=1`, `Content-Disposition` menggunakan `attachment`.
 
 ### Menghapus materi
 
 `DELETE /api/v1/materials/{material_id}`
 
-Request: tidak ada. Frontend harus meminta konfirmasi sebelum menghapus.
-Path parameter `material_id`: string.
+Frontend harus meminta konfirmasi sebelum menghapus.
 
-Response `200`: `{"data": {"deleted": true}}`.
+Response `200`:
 
-| Key | Tipe |
-| --- | --- |
-| `data` | object |
-| `data.deleted` | boolean |
+```json
+{
+  "data": {
+    "deleted": true
+  }
+}
+```
 
-## Kode error
+## Error
 
-Semua error menggunakan bentuk:
+Semua error JSON menggunakan bentuk:
 
 ```json
 {
   "error": {
     "code": "validation_error",
-    "message": "Penjelasan singkat untuk frontend"
+    "message": "course_id wajib merujuk ke mata kuliah yang tersedia"
   }
 }
 ```
-
-| Key | Tipe | Keterangan |
-| --- | --- | --- |
-| `error` | object | Detail error |
-| `error.code` | string | Kode error stabil |
-| `error.message` | string | Pesan yang dapat ditampilkan frontend |
 
 | HTTP | `code` | Arti |
 | --- | --- | --- |
 | `400` | `invalid_json` / `validation_error` / `bad_request` | JSON, field, tanggal, atau parameter tidak valid |
 | `401` | `unauthorized` | Token cron tidak ada atau tidak valid |
-| `404` | `not_found` | Agenda atau materi tidak ditemukan |
+| `404` | `not_found` | Agenda, materi, atau course tidak ditemukan |
 | `405` | `method_not_allowed` | Method HTTP tidak didukung |
-| `413` | `file_too_large` | Ukuran file melebihi 10 MiB |
-| `415` | `unsupported_media_type` / `invalid_pdf` | Ekstensi, MIME type, atau header bukan PDF |
-| `500` | `http_error` | Kesalahan HTTP server yang tidak dirinci |
-| `503` | `service_unavailable` | Integrasi backend, Web Push, atau konfigurasi layanan belum tersedia |
+| `413` | `file_too_large` | Ukuran request melebihi batas upload |
+| `415` | `unsupported_media_type` / `invalid_pdf` | MIME, ekstensi, atau signature file bukan PDF |
+| `503` | `service_unavailable` | Adapter database, Web Push, atau object storage belum tersedia |
