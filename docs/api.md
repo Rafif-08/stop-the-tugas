@@ -187,6 +187,13 @@ Kegagalan satu delivery tidak boleh menghentikan pemrosesan reminder lain.
 Tabel `agenda` memakai `agenda_typ` bernilai `TUGAS` atau `KULIAH`.
 `course_id` opsional sesuai schema. `creator` wajib.
 
+Nama pembuat agenda menggunakan key JSON `creator` bertipe `string`, sesuai
+kolom wajib `agenda.creator` pada schema. Frontend meminta pengguna mengisi
+nama ini (misalnya dari input atau `localStorage`); tidak ada login/account.
+Key yang sama dikirim saat membuat agenda dan dikembalikan pada response detail
+harian maupun response pembuatan. Jangan gunakan alias `created_by` atau
+`author_name` karena bukan nama kolom pada schema.
+
 - `TUGAS` memakai `deadline_dttm`; `start_dttm`, `end_dttm`, dan `class_loc`
   dapat bernilai `null`.
 - `KULIAH` memakai `start_dttm`, opsional `end_dttm`, dan `class_loc`.
